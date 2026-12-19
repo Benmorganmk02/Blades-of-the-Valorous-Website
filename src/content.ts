@@ -5,6 +5,11 @@
 // itself, and every other .md file in that folder is one of its chapters.
 // A world can also have time periods (e.g. Aetherastra's Aeontides): each is a
 // sub-folder with a _period.md, and the other .md files inside are its sections.
+// A chapter (folder with _chapter.md) or a section (folder with _section.md inside a
+// period) can hold its own sub-pages, one .md file each.
+
+/** A page is worth opening once it has text or sub-pages. */
+export const hasPage = (e: { body: string; children: unknown[] }) => !!e.body || e.children.length > 0;
 
 export interface Entry {
   slug: string;
@@ -14,6 +19,8 @@ export interface Entry {
   icon: string;
   body: string;
   meta: Record<string, string>;
+  /** Sub-pages, when this chapter/section is a folder (with a _chapter.md / _section.md). */
+  children: Entry[];
 }
 
 export interface Period extends Entry {
@@ -32,7 +39,7 @@ export interface World extends Entry {
 }
 
 const rulesFiles = import.meta.glob('/content/rules/*.md', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
-const loreFiles = import.meta.glob(['/content/lore/*/*.md', '/content/lore/*/*/*.md'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+const loreFiles = import.meta.glob(['/content/lore/*/*.md', '/content/lore/*/*/*.md', '/content/lore/*/*/*/*.md'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 
 function parse(slug: string, raw: string): Entry {
   const meta: Record<string, string> = {};
@@ -53,6 +60,7 @@ function parse(slug: string, raw: string): Entry {
     icon: meta.icon || '',
     body: body.trim(),
     meta,
+    children: [],
   };
 }
 
@@ -65,25 +73,44 @@ const byOrder = (a: Entry, b: Entry) => a.order - b.order || a.title.localeCompa
 export const RULES = Object.entries(rulesFiles).map(([p, raw]) => parse(fileSlug(p), raw)).sort(byOrder);
 
 function loadWorlds(): World[] {
-  type Draft = { info?: Entry; chapters: Entry[]; periods: Map<string, { info?: Entry; sections: Entry[] }> };
+  // A chapter or section can be a folder: its own header in _chapter.md / _section.md, then one file per sub-page.
+  type Group = { info?: Entry; children: Entry[] };
+  type PeriodDraft = { info?: Entry; sections: Entry[]; groups: Map<string, Group> };
+  type Draft = { info?: Entry; chapters: Entry[]; groups: Map<string, Group>; periods: Map<string, PeriodDraft> };
+  const group = (m: Map<string, Group>, k: string) => { const g = m.get(k) ?? { children: [] }; m.set(k, g); return g; };
   const worlds = new Map<string, Draft>();
+  // Pass 1: which world-level folders are chapters (they have a _chapter.md) rather than periods.
+  const chapterDirs = new Set(Object.keys(loreFiles).filter(p => p.endsWith('/_chapter.md')).map(p => p.split('/').slice(3, 5).join('/')));
   for (const [path, raw] of Object.entries(loreFiles)) {
     const parts = path.split('/').slice(3); // drop "", "content", "lore"
     const folder = parts[0];
-    const w: Draft = worlds.get(folder) ?? { chapters: [], periods: new Map() };
+    const w: Draft = worlds.get(folder) ?? { chapters: [], groups: new Map(), periods: new Map() };
     worlds.set(folder, w);
     if (parts.length === 2) {
       if (parts[1] === '_world.md') w.info = parse(folder, raw);
       else w.chapters.push(parse(fileSlug(path), raw));
+    } else if (chapterDirs.has(`${folder}/${parts[1]}`)) {
+      if (parts.length !== 3) continue;
+      const g = group(w.groups, parts[1]);
+      if (parts[2] === '_chapter.md') g.info = parse(slugOf(parts[1]), raw);
+      else if (!parts[2].startsWith('_')) g.children.push(parse(fileSlug(path), raw));
     } else {
-      const p: { info?: Entry; sections: Entry[] } = w.periods.get(parts[1]) ?? { sections: [] };
+      const p: PeriodDraft = w.periods.get(parts[1]) ?? { sections: [], groups: new Map() };
       w.periods.set(parts[1], p);
-      if (parts[2] === '_period.md') p.info = parse(slugOf(parts[1]), raw);
-      else p.sections.push(parse(fileSlug(path), raw));
+      if (parts.length === 3) {
+        if (parts[2] === '_period.md') p.info = parse(slugOf(parts[1]), raw);
+        else p.sections.push(parse(fileSlug(path), raw));
+      } else {
+        const g = group(p.groups, parts[2]);
+        if (parts[3] === '_section.md') g.info = parse(slugOf(parts[2]), raw);
+        else if (!parts[3].startsWith('_')) g.children.push(parse(fileSlug(path), raw));
+      }
     }
   }
+  const fromGroups = (groups: Map<string, Group>) =>
+    [...groups.entries()].map(([dir, g]) => ({ ...(g.info ?? parse(slugOf(dir), '')), children: g.children.sort(byOrder) }));
   return [...worlds.entries()]
-    .map(([folder, { info, chapters, periods }]) => {
+    .map(([folder, { info, chapters, groups, periods }]) => {
       const base = info ?? parse(folder, '');
       return {
         ...base,
@@ -93,10 +120,10 @@ function loadWorlds(): World[] {
         periods: [...periods.entries()]
           .map(([dir, p]) => {
             const pb = p.info ?? parse(slugOf(dir), '');
-            return { ...pb, era: pb.meta.era || '', sections: p.sections.sort(byOrder) };
+            return { ...pb, era: pb.meta.era || '', sections: [...p.sections, ...fromGroups(p.groups)].sort(byOrder) };
           })
           .sort(byOrder),
-        chapters: chapters.sort(byOrder),
+        chapters: [...chapters, ...fromGroups(groups)].sort(byOrder),
       };
     })
     .sort((a, b) => Number(b.primary) - Number(a.primary) || byOrder(a, b));

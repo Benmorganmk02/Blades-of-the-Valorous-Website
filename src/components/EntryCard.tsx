@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import LoreIcon from './LoreIcon';
-import type { Entry } from '../content';
+import { hasPage, type Entry } from '../content';
 
 /**
  * A lore chapter/section card: links through once it has text, otherwise "Coming soon".
@@ -8,7 +8,7 @@ import type { Entry } from '../content';
  * A `tags:` header line (comma-separated) shows as small pills.
  */
 export default function EntryCard({ entry, to, icon = true, open }: { entry: Entry; to: string; icon?: boolean; open?: boolean }) {
-  const linked = open ?? !!entry.body;
+  const linked = open ?? hasPage(entry);
   const tags = (entry.meta.tags || '').split(',').map(t => t.trim()).filter(Boolean);
   const inner = (
     <>

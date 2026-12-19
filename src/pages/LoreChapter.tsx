@@ -4,7 +4,7 @@ import Markdown from '../components/Markdown';
 import EntryCard from '../components/EntryCard';
 import { ModulesHere } from '../components/ModuleCard';
 import NotFound from './NotFound';
-import { WORLDS, modulesFor, type Entry, type Period, type World } from '../content';
+import { WORLDS, hasPage, modulesFor, type Entry, type Period, type World } from '../content';
 
 /** Previous / up / next links under a lore page. */
 function PageNav({ prev, next, up }: { prev?: [string, string]; next?: [string, string]; up: [string, string] }) {
@@ -17,9 +17,9 @@ function PageNav({ prev, next, up }: { prev?: [string, string]; next?: [string, 
   );
 }
 
-/** Neighbours among the entries that have text (empty ones aren't pages yet). */
+/** Neighbours among the entries that have text or sub-pages (empty ones aren't pages yet). */
 function neighbours<T extends Entry>(list: T[], current: T) {
-  const readable = list.filter(e => e.body);
+  const readable = list.filter(hasPage);
   const i = readable.indexOf(current);
   return { prev: readable[i - 1], next: readable[i + 1] };
 }
@@ -60,22 +60,32 @@ function PeriodPage({ world, period }: { world: World; period: Period }) {
   );
 }
 
-function ChapterPage({ world, chapter, period }: { world: World; chapter: Entry; period?: Period }) {
-  const base = period ? `/lore/${world.slug}/${period.slug}` : `/lore/${world.slug}`;
-  const { prev, next } = neighbours(period ? period.sections : world.chapters, chapter);
-  const eyebrow = period ? [period.era, period.title].filter(Boolean).join(' · ') : world.title;
+/**
+ * A chapter, a section, or a sub-page of either. `base` is the parent's address, `siblings` the
+ * parent's list of pages; sub-pages of this page (if it is a folder) show as cards under its text.
+ */
+function ChapterPage({ chapter, siblings, base, up, eyebrow }: { chapter: Entry; siblings: Entry[]; base: string; up: string; eyebrow: string }) {
+  const { prev, next } = neighbours(siblings, chapter);
+  const here = `${base}/${chapter.slug}`;
   return (
     <>
       <PageHeader eyebrow={eyebrow} title={chapter.title}>
         {chapter.summary}
       </PageHeader>
-      <article className="panel mx-4 max-w-3xl p-6 sm:mx-auto sm:p-10">
-        <Markdown>{chapter.body}</Markdown>
-      </article>
+      {chapter.body && (
+        <article className="panel mx-4 max-w-3xl p-6 sm:mx-auto sm:p-10">
+          <Markdown>{chapter.body}</Markdown>
+        </article>
+      )}
+      {chapter.children.length > 0 && (
+        <div className={`mx-auto grid max-w-5xl gap-6 px-4 sm:grid-cols-2 sm:px-6 ${chapter.body ? 'mt-10' : ''}`}>
+          {chapter.children.map(c => <EntryCard key={c.slug} entry={c} to={`${here}/${c.slug}`} icon={false} />)}
+        </div>
+      )}
       <PageNav
         prev={prev && [`${base}/${prev.slug}`, prev.title]}
         next={next && [`${base}/${next.slug}`, next.title]}
-        up={[base, period ? period.title : world.title]}
+        up={[base, up]}
       />
     </>
   );
@@ -83,19 +93,35 @@ function ChapterPage({ world, chapter, period }: { world: World; chapter: Entry;
 
 /**
  * /lore/:world/:slug is either a period (e.g. an Aeontide) or a general chapter;
- * /lore/:world/:period/:section is a section within a period.
+ * /lore/:world/:period/:section is a section within a period, or a sub-page of a chapter;
+ * /lore/:world/:period/:section/:sub is a sub-page of a section.
  */
 export default function LoreChapter() {
-  const { world: worldSlug, chapter: slug, section: sectionSlug } = useParams();
+  const { world: worldSlug, chapter: slug, section: sectionSlug, sub: subSlug } = useParams();
   const world = WORLDS.find(w => w.slug === worldSlug);
   if (!world) return <NotFound />;
+  const worldBase = `/lore/${world.slug}`;
+  const find = (list: Entry[], s?: string) => list.find(e => e.slug === s && hasPage(e));
 
   const period = world.periods.find(p => p.slug === slug);
-  if (period && !sectionSlug) return <PeriodPage world={world} period={period} />;
-  if (period && sectionSlug) {
-    const section = period.sections.find(s => s.slug === sectionSlug && s.body);
-    return section ? <ChapterPage world={world} chapter={section} period={period} /> : <NotFound />;
+  if (period) {
+    if (!sectionSlug) return <PeriodPage world={world} period={period} />;
+    const section = find(period.sections, sectionSlug);
+    if (!section) return <NotFound />;
+    const periodBase = `${worldBase}/${period.slug}`;
+    const eyebrow = [period.era, period.title].filter(Boolean).join(' · ');
+    if (!subSlug) return <ChapterPage chapter={section} siblings={period.sections} base={periodBase} up={period.title} eyebrow={eyebrow} />;
+    const sub = find(section.children, subSlug);
+    return sub
+      ? <ChapterPage chapter={sub} siblings={section.children} base={`${periodBase}/${section.slug}`} up={section.title} eyebrow={`${eyebrow} · ${section.title}`} />
+      : <NotFound />;
   }
-  const chapter = !sectionSlug && world.chapters.find(c => c.slug === slug && c.body);
-  return chapter ? <ChapterPage world={world} chapter={chapter} /> : <NotFound />;
+  if (subSlug) return <NotFound />;
+  const chapter = find(world.chapters, slug);
+  if (!chapter) return <NotFound />;
+  if (!sectionSlug) return <ChapterPage chapter={chapter} siblings={world.chapters} base={worldBase} up={world.title} eyebrow={world.title} />;
+  const sub = find(chapter.children, sectionSlug);
+  return sub
+    ? <ChapterPage chapter={sub} siblings={chapter.children} base={`${worldBase}/${chapter.slug}`} up={chapter.title} eyebrow={`${world.title} · ${chapter.title}`} />
+    : <NotFound />;
 }
